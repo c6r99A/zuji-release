@@ -35,7 +35,7 @@ jobs:
           python-version: '3.11'
 
       - name: Install deps
-        run: pip install --quiet qcloud_cos tencentcloud-sdk-python
+        run: pip install --quiet cos-python-sdk-v5 tencentcloud-sdk-python
 
       - name: Decide job
         id: pick
