@@ -1,0 +1,77 @@
+name: zuji-data-jobs
+
+# 足记数据巡检（云端调度，替代本机计划任务）
+# 频率依据（行业标准）：
+#   - matches_all 回灌：每小时 :25 一次；条件读（HEAD ETag + If-None-Match），未变零下行，改才写。
+#   - 开球时间校准：每日一次（北京 04:20 / UTC 20:20），只比当月±1 个月窗口，ESPN ≤18 请求/日。
+# 手动触发：Actions → Run workflow → job=matches_all|fixture|both
+
+on:
+  schedule:
+    - cron: '25 * * * *'
+    - cron: '20 20 * * *'
+  workflow_dispatch:
+    inputs:
+      job:
+        description: '跑哪个任务'
+        required: true
+        default: 'both'
+        type: choice
+        options: [both, matches_all, fixture]
+
+concurrency:
+  group: zuji-data-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install deps
+        run: pip install --quiet qcloud_cos tencentcloud-sdk-python
+
+      - name: Decide job
+        id: pick
+        run: |
+          SEL="${{ github.event.inputs.job }}"
+          if [ -z "$SEL" ]; then
+            case "${{ github.event.schedule }}" in
+              "25 * * * *") SEL=matches_all ;;
+              *) SEL=fixture ;;
+            esac
+          fi
+          echo "job=$SEL" >> "$GITHUB_OUTPUT"
+          echo "schedule=${{ github.event.schedule }} → job=$SEL"
+
+      - name: Run matches_all
+        if: steps.pick.outputs.job == 'matches_all' || steps.pick.outputs.job == 'both'
+        env:
+          COS_SECRET_ID: ${{ secrets.COS_SECRET_ID }}
+          COS_SECRET_KEY: ${{ secrets.COS_SECRET_KEY }}
+          ZUJI_BASE: ${{ runner.temp }}/zuji
+        run: |
+          mkdir -p "$ZUJI_BASE/cache" "$ZUJI_BASE/audit"
+          python3 ops/rebuild_matches_all.py
+
+      - name: Run fixture guard
+        if: steps.pick.outputs.job == 'fixture' || steps.pick.outputs.job == 'both'
+        env:
+          COS_SECRET_ID: ${{ secrets.COS_SECRET_ID }}
+          COS_SECRET_KEY: ${{ secrets.COS_SECRET_KEY }}
+          ZUJI_BASE: ${{ runner.temp }}/zuji
+        run: |
+          mkdir -p "$ZUJI_BASE/cache" "$ZUJI_BASE/audit"
+          cp ops/team_name_map.json "$ZUJI_BASE/team_name_map.json"
+          python3 ops/fixture_time_guard.py
+
+      - name: Show logs
+        if: always()
+        run: |
+          for f in "${{ runner.temp }}"/zuji/audit/*.log; do echo "== $f"; tail -20 "$f"; done || true
