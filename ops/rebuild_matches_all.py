@@ -38,7 +38,7 @@ def load(cli, bucket, key):
     """返回 (arr, prefix, gz_remote, cache_control, from_cache)"""
     cache = os.path.join(CACHE, key.replace("/", "_") + ".bin")
     etagf = cache + ".etag"
-    h = cli.head_object(Bucket=bucket, Key=key)
+    h = {str(k).lower(): v for k, v in cli.head_object(Bucket=bucket, Key=key).items()}
     etag = h["etag"]
     gz_remote = (h.get("content-encoding") or "").lower() == "gzip"
     cc = h.get("cache-control")
