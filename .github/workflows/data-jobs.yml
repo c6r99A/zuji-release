@@ -1,26 +1,30 @@
 name: zuji-data-jobs
 
-# 足记数据巡检（云端调度，替代本机计划任务）
-# 频率依据（行业标准）：
-#   - matches_all 回灌：每小时 :25 一次；条件读（HEAD ETag + If-None-Match），未变零下行，改才写。
-#   - 开球时间校准：每日一次（北京 04:20 / UTC 20:20），只比当月±1 个月窗口，ESPN ≤18 请求/日。
-# 手动触发：Actions → Run workflow → job=matches_all|fixture|both
+# 足记/拾影云侧巡检（云端调度，替代本机计划任务）
+# 频率依据（行业标准，均先核后上）：
+#   - matches_all 回灌：每小时 :25；条件读（HEAD ETag + If-None-Match），未变零下行，改才写。
+#   - 开球时间校准：每日 1 次（北京 04:20 / UTC 20:20），只比当月±1 月窗口，ESPN ≤18 请求/日。
+#   - 账单巡检：每日 1 次（北京 10:10 / UTC 02:10），T+1 口径，只调计费 API，零 COS 流量。
+#   - 拾影缓存头守护：每小时 :40，HEAD 3 个对象，头对即零请求；头被打回才 copy+purge。
+# 手动触发：Actions → Run workflow → job=matches_all|fixture|cost|header|all
 
 on:
   schedule:
     - cron: '25 * * * *'
     - cron: '20 20 * * *'
+    - cron: '10 2 * * *'
+    - cron: '40 * * * *'
   workflow_dispatch:
     inputs:
       job:
         description: '跑哪个任务'
         required: true
-        default: 'both'
+        default: 'matches_all'
         type: choice
-        options: [both, matches_all, fixture]
+        options: [matches_all, fixture, cost, header, all]
 
 concurrency:
-  group: zuji-data-${{ github.ref }}
+  group: zuji-data-${{ github.ref }}-${{ github.event.schedule || github.event.inputs.job }}
   cancel-in-progress: false
 
 jobs:
@@ -29,6 +33,10 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
 
       - uses: actions/setup-python@v5
         with:
@@ -44,14 +52,17 @@ jobs:
           if [ -z "$SEL" ]; then
             case "${{ github.event.schedule }}" in
               "25 * * * *") SEL=matches_all ;;
-              *) SEL=fixture ;;
+              "20 20 * * *") SEL=fixture ;;
+              "10 2 * * *") SEL=cost ;;
+              "40 * * * *") SEL=header ;;
+              *) SEL=matches_all ;;
             esac
           fi
           echo "job=$SEL" >> "$GITHUB_OUTPUT"
           echo "schedule=${{ github.event.schedule }} → job=$SEL"
 
       - name: Run matches_all
-        if: steps.pick.outputs.job == 'matches_all' || steps.pick.outputs.job == 'both'
+        if: steps.pick.outputs.job == 'matches_all' || steps.pick.outputs.job == 'all'
         env:
           COS_SECRET_ID: ${{ secrets.COS_SECRET_ID }}
           COS_SECRET_KEY: ${{ secrets.COS_SECRET_KEY }}
@@ -61,7 +72,7 @@ jobs:
           python3 ops/rebuild_matches_all.py
 
       - name: Run fixture guard
-        if: steps.pick.outputs.job == 'fixture' || steps.pick.outputs.job == 'both'
+        if: steps.pick.outputs.job == 'fixture' || steps.pick.outputs.job == 'all'
         env:
           COS_SECRET_ID: ${{ secrets.COS_SECRET_ID }}
           COS_SECRET_KEY: ${{ secrets.COS_SECRET_KEY }}
@@ -70,6 +81,34 @@ jobs:
           mkdir -p "$ZUJI_BASE/cache" "$ZUJI_BASE/audit"
           cp ops/team_name_map.json "$ZUJI_BASE/team_name_map.json"
           python3 ops/fixture_time_guard.py
+
+      - name: Run cost watch
+        if: steps.pick.outputs.job == 'cost' || steps.pick.outputs.job == 'all'
+        env:
+          COS_SECRET_ID: ${{ secrets.COS_SECRET_ID }}
+          COS_SECRET_KEY: ${{ secrets.COS_SECRET_KEY }}
+          AUDIT_DIR: ${{ runner.temp }}/audit
+        run: |
+          mkdir -p "$AUDIT_DIR"
+          node ops/bill_daily_json.js
+          python3 ops/cost_check.py
+
+      - name: Run pianku header guard
+        if: steps.pick.outputs.job == 'header' || steps.pick.outputs.job == 'all'
+        env:
+          COS_SECRET_ID: ${{ secrets.COS_SECRET_ID }}
+          COS_SECRET_KEY: ${{ secrets.COS_SECRET_KEY }}
+          EDGEONE_ZONE_ID: zone-3vwb2c0x9b9u
+        run: python3 ops/pianku_header_guard.py
+
+      - name: Upload cost ledger
+        if: always() && (steps.pick.outputs.job == 'cost' || steps.pick.outputs.job == 'all')
+        uses: actions/upload-artifact@v4
+        with:
+          name: cost-ledger-${{ github.run_id }}
+          path: ${{ runner.temp }}/audit/*.json
+          if-no-files-found: warn
+          retention-days: 30
 
       - name: Show logs
         if: always()
