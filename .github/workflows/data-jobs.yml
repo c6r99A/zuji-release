@@ -17,7 +17,7 @@ on:
         required: true
         default: 'hourly'
         type: choice
-        options: [hourly, matches_all, fixture, cost, header, all]
+        options: [hourly, matches_all, fixture, cost, header, pkg, all]
 
 concurrency:
   group: zuji-data
@@ -66,6 +66,13 @@ jobs:
           COS_SECRET_KEY: ${{ secrets.COS_SECRET_KEY }}
           EDGEONE_ZONE_ID: zone-3vwb2c0x9b9u
         run: python3 ops/pianku_header_guard.py
+
+      - name: Run pianku no-pkg guard
+        if: steps.pick.outputs.job == 'pkg' || steps.pick.outputs.job == 'hourly' || steps.pick.outputs.job == 'all'
+        env:
+          COS_SECRET_ID: ${{ secrets.COS_SECRET_ID }}
+          COS_SECRET_KEY: ${{ secrets.COS_SECRET_KEY }}
+        run: python3 ops/pianku_no_pkg_guard.py
 
       - name: Run fixture guard
         if: steps.pick.outputs.job == 'fixture' || steps.pick.outputs.job == 'all'
